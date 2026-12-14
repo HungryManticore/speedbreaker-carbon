@@ -22,16 +22,19 @@
 // Everything else is the game's: the row shows and changes the setting with
 // the store's Get and Change, the profile keeps it per race type (it is
 // saved with the other options), and the race is built with it.
-// NFSMW_QR_COPS=0: no row (the setting stays as the profile has it).
+// NFSMW_QUICK_RACE_COPS=0: no row (the setting stays as the profile has it).
 #include <stdafx.h>
 #include <game/carbon/quick_race_cops.h>
 
 #include <atomic>
 #include <cstdlib>
 
-#include <cpu/indirect.h>
 #include <kernel/function.h>
 #include <kernel/memory.h>
+
+// The recompiled code's checked indirect call (cpu/indirect.cpp; its header
+// is for the recompiled code only: it redefines PPC_CALL_INDIRECT_FUNC).
+void PPCCallIndirect(PPCContext& ctx, uint8_t* base, uint32_t target);
 
 extern "C" PPC_FUNC(__imp__sub_82644D70);  // race type 1's rows
 extern "C" PPC_FUNC(__imp__sub_82644B90);  // race types 2, 8 and 12's
@@ -50,10 +53,10 @@ namespace
     namespace cops = game::carbon_cops;
 
     const bool s_enabled = [] {
-        const char* v = std::getenv("NFSMW_QR_COPS");
+        const char* v = std::getenv("NFSMW_QUICK_RACE_COPS");
         const bool on = !(v && v[0] == '0');
         if (!on)
-            fprintf(stderr, "[cops] NFSMW_QR_COPS=0: no Cops row in Quick Race Options\n");
+            fprintf(stderr, "[cops] NFSMW_QUICK_RACE_COPS=0: no Cops row in Quick Race Options\n");
         return on;
     }();
 
@@ -136,13 +139,10 @@ namespace
         const uint32_t raceType = PPC_LOAD_U32(screen + cops::kScreenRaceType);
         if (!cops::HasCopsRow(raceType))
             return;
-        // The list's items (+0x24: one more than the rows) and the rows bound
-        // to the layout's slots (+0x28), before and after: a row with no
-        // slot is deleted by the list (the count stays).
-        const uint32_t list = screen + cops::kScreenList;
-        const uint32_t countAt = list + cops::kListCount;
+        // The list's items (+0x24: one more than the rows), before and
+        // after: a row with no slot is deleted by the list (the count stays).
+        const uint32_t countAt = screen + cops::kScreenList + cops::kListCount;
         const uint32_t before = PPC_LOAD_U32(countAt);
-        const uint32_t boundBefore = PPC_LOAD_U32(list + 0x28);
 
         PPCContext c = Frame(ctx);
         c.r3.u64 = cops::kToggleSize;
@@ -186,11 +186,7 @@ namespace
         c.r3.u64 = screen;
         c.r4.u64 = item;
         sub_82313658(c, base);
-        const uint32_t after = PPC_LOAD_U32(countAt);
-        fprintf(stderr, "[cops] Quick Race Options (race type %u): list items %u -> %u, bound %u -> %u, +0x2C %d\n", raceType,
-            before, after, boundBefore, PPC_LOAD_U32(list + 0x28), int32_t(PPC_LOAD_U32(list + 0x2C)));
-        fflush(stderr);
-        if (after != before + 1)
+        if (PPC_LOAD_U32(countAt) != before + 1)
         {
             // The list deleted the row (and its widget): nothing to remember.
             fprintf(stderr, "[cops] Quick Race Options (race type %u): the list didn't keep the Cops row\n", raceType);
@@ -202,8 +198,9 @@ namespace
 
         uint32_t value = 0;
         Get(ctx, base, cops::kCopsKey, raceType, value);
-        fprintf(stderr, "[cops] Quick Race Options: a Cops row (race type %u, cops %s)\n", raceType, value ? "on" : "off");
-        fflush(stderr);
+        static std::atomic<bool> s_logged = false;
+        if (!s_logged.exchange(true))
+            fprintf(stderr, "[cops] Quick Race Options: a Cops row (race type %u, cops %s)\n", raceType, value ? "on" : "off");
     }
 
     // The Cops row's rule, after the screen's own (its sub_82645C48 locks a
@@ -215,12 +212,6 @@ namespace
         if (!widget || screen != s_screen.load(std::memory_order_relaxed))
             return;
         const uint32_t raceType = PPC_LOAD_U32(screen + cops::kScreenRaceType);
-        static std::atomic<uint32_t> s_ruled = 0;
-        if (s_ruled.exchange(widget) != widget)
-        {
-            fprintf(stderr, "[cops] rules for the Cops row (widget %08X, vtable %08X)\n", widget, uint32_t(PPC_LOAD_U32(widget)));
-            fflush(stderr);
-        }
         uint32_t gameMode = 0, tracking = 0;
         Get(ctx, base, cops::kGameModeKey, raceType, gameMode);
         Get(ctx, base, cops::kTrackingKey, raceType, tracking);
